@@ -726,10 +726,14 @@ class FoldersCard extends HTMLElement {
     for (const folder of folders.filter(chosen)) {
       groups.set(folder.store_id, [...(groups.get(folder.store_id) || []), folder]);
     }
-    const rank = (folder) =>
-      (folder.upcoming === true ? 1e15 + Date.parse(folder.valid_from) : -Date.parse(folder.valid_from)) || 0;
+    const span = (folder) => Date.parse(folder.valid_until) - Date.parse(folder.valid_from);
+    const began = (a, b) => Date.parse(a.valid_from) - Date.parse(b.valid_from) || 0;
+    const kind = (a, b) => (a.regular !== true) - (b.regular !== true) || span(a) - span(b) || 0;
+    const order = (a, b) =>
+      (a.upcoming === true) - (b.upcoming === true) ||
+      (a.upcoming === true ? began(a, b) || kind(a, b) : kind(a, b) || began(b, a));
     const tiles = [...groups]
-      .map(([id, folders]) => ({ id, store: stores.get(id), folders: folders.sort((a, b) => rank(a) - rank(b)) }))
+      .map(([id, folders]) => ({ id, store: stores.get(id), folders: folders.sort(order) }))
       .filter((group) => pass(group.store))
       .sort((a, b) => text(a.store?.name).localeCompare(text(b.store?.name), language));
     const deals = list(data.deals)

@@ -90,6 +90,9 @@ _SPACES = re.compile(r"[^a-z0-9]+")
 _WORD = re.compile(r"[^\W_]")
 _PERCENT = re.compile(r"-? ?([1-9]\d?) ?% ?(?:korting)?", re.IGNORECASE)
 _SEPARATORS = re.compile(r"[ :|/,;\u2013\u2014-]+")
+_GAPS = re.compile(r"[\W_]+")
+_WEEKS = re.compile(r"\bweek \d{1,2}(?: \d{1,2})*\b")
+_YEAR = re.compile(r"\b20\d\d\b")
 _KINDS = {"node": "n", "way": "w", "relation": "r"}
 
 
@@ -169,6 +172,12 @@ def starts_with_store(name: str, store: str) -> bool:
     return bool(key) and (
         normalize(name) == key or any(normalize(name[: gap.start()]) == key for gap in _SEPARATORS.finditer(name))
     )
+
+
+def regular(name: str, store: str) -> bool:
+    words, own = (plain(_GAPS.sub(" ", unicodedata.normalize("NFC", text))) for text in (name, store))
+    rest, weeks = _WEEKS.subn("", words, count=1)
+    return bool(weeks) and " ".join(("", *_YEAR.sub("", rest).split(), "")) in f" {own} "
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,7 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
-from .api import FOLDER_PAGES, Folder, FoldersError, Offer, Shop, async_get_image, normalize, unique
+from .api import FOLDER_PAGES, Folder, FoldersError, Offer, Shop, async_get_image, normalize, regular, unique
 from .const import (
     DOMAIN,
     HIT_LIMIT,
@@ -334,7 +334,9 @@ async def _async_overview(
     except FoldersError:
         deals = coordinator.data.deals
     data, now, sign = coordinator.data, dt_util.utcnow(), _signer(hass, connection)
-    chosen = [folder for store_id in data.followed for folder in data.folders.get(store_id, [])]
+    chosen = [
+        folder for store_id in data.followed for folder in data.folders.get(store_id, []) if folder.valid_until > now
+    ]
     folders = sorted(chosen, key=lambda folder: (data.stores[folder.store_id].name.casefold(), folder.store_id))
     deals, matches = deals[:OVERVIEW_DEALS], data.offers[:OFFER_LIMIT]
     mentions = [(word, *hit) for word, hits in data.mentions.items() for hit in hits[:WORD_MENTIONS]][:MENTION_LIMIT]
@@ -369,6 +371,7 @@ async def _async_overview(
                 "valid_from": folder.valid_from.isoformat(),
                 "valid_until": folder.valid_until.isoformat(),
                 "upcoming": folder.valid_from > now,
+                "regular": regular(folder.name, data.stores[folder.store_id].name),
                 "new": folder.created is not None and now - folder.created < NEW_FOR,
                 "featured": folder.folder_id in data.featured,
                 "themes": list(folder.themes),

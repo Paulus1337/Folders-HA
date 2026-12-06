@@ -16,7 +16,20 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import Category, Folder, FoldersClient, FoldersError, Found, Offer, QueryError, Shop, Store, plain, unique
+from .api import (
+    Category,
+    Folder,
+    FoldersClient,
+    FoldersError,
+    Found,
+    Offer,
+    QueryError,
+    Shop,
+    Store,
+    plain,
+    regular,
+    unique,
+)
 from .const import (
     CONF_ALWAYS_STORES,
     CONF_EXCLUDED_CATEGORIES,
@@ -55,7 +68,6 @@ THEME_DEALS = 50
 DEAL_STORES = 10
 FOUND_PAGES = 50
 type Fetch[T] = Callable[[], Awaitable[T]]
-_START = attrgetter("valid_from")
 _RATIO = attrgetter("ratio")
 
 
@@ -65,10 +77,14 @@ class Cache(dict[str, tuple[datetime, Any]]):
         self.gate = gate
 
 
-def _shown(folders: list[Folder], now: datetime) -> list[Folder]:
-    current = [folder for folder in folders if folder.valid_from <= now]
-    first = max(current, key=_START) if current else min(folders, key=_START)
-    return [first, *sorted((folder for folder in folders if folder is not first), key=_START)]
+def _shown(folders: list[Folder], store: str, now: datetime) -> list[Folder]:
+    def rank(folder: Folder) -> tuple[Any, ...]:
+        special, run = not regular(folder.name, store), folder.valid_until - folder.valid_from
+        if folder.valid_from > now:
+            return True, folder.valid_from, special, run
+        return False, special, run, -folder.valid_from.timestamp()
+
+    return sorted(folders, key=rank)
 
 
 def _ranked(offers: Iterable[Offer]) -> list[Offer]:
@@ -326,7 +342,7 @@ class FoldersCoordinator(DataUpdateCoordinator[FoldersData]):
             stores,
             categories,
             themes,
-            {store_id: _shown(items, now) for store_id, items in grouped.items()},
+            {store_id: _shown(items, stores[store_id].name, now) for store_id, items in grouped.items()},
             index,
             followed,
             answers.featured.intersection(index),
