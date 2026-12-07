@@ -39,7 +39,7 @@ input[type="search"] {
 .chip[aria-pressed="true"] {
   border-color: var(--primary-color); background: var(--primary-color); color: var(--text-primary-color);
 }
-.step, .add, .more, .link, .open, .actions button { color: var(--primary-color); }
+.step, .add, .more, .link, .open, .actions button, .also button { color: var(--primary-color); }
 .add, .more, .link, .open { font-size: 0.9em; }
 .heading { padding: 16px 16px 0; font-weight: 500; }
 .pad { padding: 0 16px; }
@@ -85,6 +85,7 @@ ha-map { position: absolute; inset: 0; height: auto; z-index: 0; }
 }
 .panel .items { padding: 0; }
 .actions { display: flex; gap: 16px; margin-top: 8px; }
+.also { display: flex; flex-wrap: wrap; gap: 8px 24px; }
 .footer { padding: 4px 16px 8px; color: var(--secondary-text-color); font-size: 0.8em; }
 .viewer { padding: 8px 16px 16px; outline: none; }
 .viewer > * + *, .frame > * + * { margin-top: 8px; }
@@ -727,11 +728,17 @@ class FoldersCard extends HTMLElement {
       groups.set(folder.store_id, [...(groups.get(folder.store_id) || []), folder]);
     }
     const span = (folder) => Date.parse(folder.valid_until) - Date.parse(folder.valid_from);
+    const runs = (a, b) => span(a) - span(b) || 0;
     const began = (a, b) => Date.parse(a.valid_from) - Date.parse(b.valid_from) || 0;
-    const kind = (a, b) => (a.regular !== true) - (b.regular !== true) || span(a) - span(b) || 0;
+    const sort = (folder) => (folder.regular === true ? 0 : folder.weekly === true ? 1 : 2);
+    const group = (folder) => (sort(folder) > 1 ? 2 : folder.later === true ? 1 : 0);
     const order = (a, b) =>
-      (a.upcoming === true) - (b.upcoming === true) ||
-      (a.upcoming === true ? began(a, b) || kind(a, b) : kind(a, b) || began(b, a));
+      group(a) - group(b) ||
+      (group(a) === 1
+        ? began(a, b) || sort(a) - sort(b) || runs(a, b)
+        : sort(a) - sort(b) ||
+          (a.upcoming === true) - (b.upcoming === true) ||
+          (a.upcoming === true ? began(a, b) || runs(a, b) : runs(a, b) || began(b, a)));
     const tiles = [...groups]
       .map(([id, folders]) => ({ id, store: stores.get(id), folders: folders.sort(order) }))
       .filter((group) => pass(group.store))
@@ -1591,6 +1598,17 @@ class FoldersCard extends HTMLElement {
     const read = target && button("", t.open, () => this._read(target, 1, read));
     const hours = text(shop.hours);
     const items = found.map((item) => this._item(item, item.folder_id, item.store, hunt.at, true));
+    const others = list(store.others)
+      .filter((item) => uuid(item?.id))
+      .map((item) => {
+        const also = el(
+          "button",
+          { type: "button", className: "folder", onclick: () => void this._read(item.id, 1, also) },
+          line("", shortName(item.name, store.name)),
+          line("small", period(this._hass, language, t, item.valid_from, item.valid_until)),
+        );
+        return also;
+      });
     this._spot = shop;
     fill(
       this._panel,
@@ -1610,6 +1628,7 @@ class FoldersCard extends HTMLElement {
           el("div", { className: "actions" }, read, button("", t.close, () => this._shut())),
         ),
       ),
+      others.length && el("div", { className: "also" }, ...others),
     );
     this._panel.hidden = false;
     (this._map.panTo ? this._map : this._map.leafletMap)?.panTo([shop.lat, shop.lon]);

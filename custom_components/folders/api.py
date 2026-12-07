@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import partial
 import json
 import math
@@ -42,6 +42,7 @@ RETRY_DELAYS = (30, 90)
 TEXT_LIMIT = 200
 CATEGORY_LIMIT = 60
 LABEL_SLACK = 2
+LONG = timedelta(days=16)
 STORE_FIELDS = "id name slug logoUrl website categories{ slug }"
 FOLDER_FIELDS = "id name slug createdAt validFrom validUntil coverUrl retailer{ id } meta{ themes{ slug } }"
 OFFER_FIELDS = (
@@ -91,8 +92,8 @@ _WORD = re.compile(r"[^\W_]")
 _PERCENT = re.compile(r"-? ?([1-9]\d?) ?% ?(?:korting)?", re.IGNORECASE)
 _SEPARATORS = re.compile(r"[ :|/,;\u2013\u2014-]+")
 _GAPS = re.compile(r"[\W_]+")
-_WEEKS = re.compile(r"\bweek \d{1,2}(?: \d{1,2})*\b")
-_YEAR = re.compile(r"\b20\d\d\b")
+_WEEKS = re.compile(r"\b(?:week|wk) ?\d{1,2}(?: \d{1,2})*\b")
+_FILLERS = re.compile(r"\b(?:20\d\d|v\d|nl|(?:week)?(?:aanbiedingen|folder))\b")
 _KINDS = {"node": "n", "way": "w", "relation": "r"}
 
 
@@ -174,10 +175,12 @@ def starts_with_store(name: str, store: str) -> bool:
     )
 
 
-def regular(name: str, store: str) -> bool:
+def kind(name: str, store: str, run: timedelta) -> int:
     words, own = (plain(_GAPS.sub(" ", unicodedata.normalize("NFC", text))) for text in (name, store))
-    rest, weeks = _WEEKS.subn("", words, count=1)
-    return bool(weeks) and " ".join(("", *_YEAR.sub("", rest).split(), "")) in f" {own} "
+    rest, weeks = _WEEKS.subn("", words)
+    if not weeks or " ".join(("", *_FILLERS.sub("", rest).split(), "")) in f" {own} ":
+        return 0 if weeks else 2
+    return 1 + (run > LONG)
 
 
 @dataclass(frozen=True, slots=True)

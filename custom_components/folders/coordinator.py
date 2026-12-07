@@ -26,8 +26,8 @@ from .api import (
     QueryError,
     Shop,
     Store,
+    kind,
     plain,
-    regular,
     unique,
 )
 from .const import (
@@ -49,6 +49,7 @@ type Hit = tuple[Folder, tuple[int, ...]]
 type Near = tuple[float, Shop]
 
 UPDATE_INTERVAL = timedelta(hours=3)
+SOON = timedelta(hours=2)
 RETRY_INTERVAL = timedelta(minutes=15)
 STORES_INTERVAL = timedelta(days=1)
 DOUBT_TIME = timedelta(hours=6)
@@ -79,10 +80,13 @@ class Cache(dict[str, tuple[datetime, Any]]):
 
 def _shown(folders: list[Folder], store: str, now: datetime) -> list[Folder]:
     def rank(folder: Folder) -> tuple[Any, ...]:
-        special, run = not regular(folder.name, store), folder.valid_until - folder.valid_from
+        run = folder.valid_until - folder.valid_from
+        sort = kind(folder.name, store, run)
+        if sort < 2 and folder.valid_from > now + SOON:
+            return 1, folder.valid_from, sort, run
         if folder.valid_from > now:
-            return True, folder.valid_from, special, run
-        return False, special, run, -folder.valid_from.timestamp()
+            return sort & 2, sort, True, folder.valid_from, run
+        return sort & 2, sort, False, run, -folder.valid_from.timestamp()
 
     return sorted(folders, key=rank)
 
@@ -172,6 +176,10 @@ class FoldersData:
 
     def best(self, text: str) -> Offer | None:
         return min(self.matches[text], key=self.rank, default=None)
+
+    def shown(self, store_id: str, now: datetime) -> list[Folder]:
+        folders, name = self.folders[store_id], self.stores[store_id].name
+        return _shown([folder for folder in folders if folder.valid_until > now] or folders, name, now)
 
 
 class FoldersCoordinator(DataUpdateCoordinator[FoldersData]):

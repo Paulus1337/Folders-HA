@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from operator import attrgetter, itemgetter
 import re
@@ -19,7 +19,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
-from .api import FOLDER_PAGES, Folder, FoldersError, Offer, Shop, async_get_image, normalize, regular, unique
+from .api import FOLDER_PAGES, Folder, FoldersError, Offer, Shop, async_get_image, kind, normalize, unique
 from .const import (
     DOMAIN,
     HIT_LIMIT,
@@ -27,6 +27,7 @@ from .const import (
     MENTION_LIMIT,
     NEAREST_LIMIT,
     OFFER_LIMIT,
+    OTHER_FOLDERS,
     OVERVIEW_DEALS,
     SCOPES,
     SEARCH_LIMIT,
@@ -35,7 +36,7 @@ from .const import (
     SUGGEST_TITLES,
     WORD_MENTIONS,
 )
-from .coordinator import FoldersCoordinator, FoldersData
+from .coordinator import SOON, FoldersCoordinator, FoldersData
 from .entity import match_attributes, nearby, offer_attributes, period
 from .watch import clean
 
@@ -183,7 +184,7 @@ async def async_search_answer(
             "id": store.store_id,
             "name": store.name,
             "followed": store.store_id in data.followed,
-            "folder_id": data.folders[store.store_id][0].folder_id,
+            "folder_id": data.shown(store.store_id, now)[0].folder_id,
             "logo": sign("logo", store.store_id) if store.logo else None,
         }
         for store in stores[:HIT_LIMIT]
@@ -210,8 +211,9 @@ def _shop(shop: Shop) -> dict[str, Any]:
 
 def _stores(data: FoldersData, shops: list[Shop], sign: Callable[[str, str], str]) -> dict[str, Any]:
     stores: dict[str, Any] = {}
+    now = dt_util.utcnow()
     for store_id in dict.fromkeys(shop.store_id for shop in shops):
-        store, folder = data.stores[store_id], data.folders[store_id][0]
+        store, (folder, *rest) = data.stores[store_id], data.shown(store_id, now)
         stores[store_id] = {
             "name": store.name,
             "url": store.url,
@@ -224,6 +226,10 @@ def _stores(data: FoldersData, shops: list[Shop], sign: Callable[[str, str], str
                 **period(folder),
                 "cover": sign("cover", folder.folder_id) if folder.cover else None,
             },
+            "others": [
+                {"id": item.folder_id, "name": item.name or None, **period(item)}
+                for item in [item for item in rest if item.valid_from <= now < item.valid_until][:OTHER_FOLDERS]
+            ],
         }
     return stores
 
@@ -323,6 +329,11 @@ async def websocket_overview(
     connection.send_result(msg["id"], await _async_overview(hass, connection, msg.get("theme")))
 
 
+def _marks(data: FoldersData, folder: Folder, now: datetime) -> dict[str, bool]:
+    sort = kind(folder.name, data.stores[folder.store_id].name, folder.valid_until - folder.valid_from)
+    return {"regular": sort == 0, "weekly": sort < 2, "later": sort < 2 and folder.valid_from > now + SOON}
+
+
 async def _async_overview(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, theme: str | None
 ) -> dict[str, Any]:
@@ -371,7 +382,7 @@ async def _async_overview(
                 "valid_from": folder.valid_from.isoformat(),
                 "valid_until": folder.valid_until.isoformat(),
                 "upcoming": folder.valid_from > now,
-                "regular": regular(folder.name, data.stores[folder.store_id].name),
+                **_marks(data, folder, now),
                 "new": folder.created is not None and now - folder.created < NEW_FOR,
                 "featured": folder.folder_id in data.featured,
                 "themes": list(folder.themes),
@@ -508,12 +519,13 @@ def _suggested_products(data: FoldersData, found: list[tuple[str, str]]) -> list
 def _suggested_stores(data: FoldersData, key: str, sign: Callable[[str, str], str]) -> list[dict[str, Any]]:
     stores = [data.stores[store_id] for store_id in data.folders if key in normalize(data.stores[store_id].name)]
     stores.sort(key=lambda store: (not normalize(store.name).startswith(key), store.name.casefold()))
+    now = dt_util.utcnow()
     return [
         {
             "id": store.store_id,
             "name": store.name,
             "logo": sign("logo", store.store_id) if store.logo else None,
-            "folder_id": data.folders[store.store_id][0].folder_id,
+            "folder_id": data.shown(store.store_id, now)[0].folder_id,
         }
         for store in stores[:SUGGEST_STORES]
     ]
