@@ -277,6 +277,11 @@ const shorten = (value) => {
 };
 const numbers = (value) => (Array.isArray(value) ? value.filter((page) => Number.isInteger(page) && page > 0) : []);
 const icon = (icons, slug, fallback) => `mdi:${Object.hasOwn(icons, slug) ? icons[slug] : fallback}`;
+const hub = (states) => {
+  const all = new Map(Object.entries(states));
+  const still = () => () => {};
+  return { ready: true, states: all, get: (id) => all.get(id), subscribe: still, subscribeEntities: still };
+};
 const kinds = (value) => {
   const slugs = (Array.isArray(value) ? value : []).filter((slug) => SLUG.test(text(slug)));
   return slugs.length ? slugs : ["other"];
@@ -1394,12 +1399,19 @@ class FoldersCard extends HTMLElement {
   }
 
   _provide(ev) {
-    if (ev.context !== "states") return;
+    const { context, callback, subscribe } = ev;
+    if (context !== "states" && context !== "entityStatesHub") return;
     ev.stopPropagation();
-    const callback = ev.callback;
-    const unsubscribe = () => this._consumers.delete(callback);
-    if (ev.subscribe) this._consumers.set(callback, unsubscribe);
-    callback(this._states || this._hass?.states || {}, ev.subscribe ? unsubscribe : undefined);
+    if (!this._states) this._hold(this._hass?.states || {});
+    const unsubscribe = subscribe ? () => this._consumers.delete(callback) : undefined;
+    const give = () => callback(context === "states" ? this._states : this._hub, unsubscribe);
+    if (subscribe) this._consumers.set(callback, give);
+    give();
+  }
+
+  _hold(states) {
+    this._states = states;
+    this._hub = hub(states);
   }
 
   _sync() {
@@ -1419,10 +1431,10 @@ class FoldersCard extends HTMLElement {
         },
       };
     }
-    this._states = states;
+    this._hold(states);
     this._map.entities = [...Object.keys(this._shops), "zone.home"];
     this._map.hass = { ...hass, states };
-    for (const [callback, unsubscribe] of this._consumers) callback(states, unsubscribe);
+    for (const give of this._consumers.values()) give();
     const root = this._map.shadowRoot;
     if (root && this._pointer.parentNode !== root) root.append(this._pointer);
   }
