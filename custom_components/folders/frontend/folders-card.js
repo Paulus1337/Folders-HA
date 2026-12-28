@@ -8,6 +8,7 @@ ha-card.maps { display: flex; flex-direction: column; overflow: hidden; }
 button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 button:disabled { opacity: 0.4; cursor: default; }
 img { display: block; max-width: 100%; }
+.photo { display: contents; }
 .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 16px 16px 0; }
 .search, .head, .controls, .bar, .links, .found { display: flex; align-items: center; gap: 12px; }
 .controls, .links, .found { flex-wrap: wrap; }
@@ -54,6 +55,7 @@ input[type="search"] {
 }
 .tile img, .shop img, .row img, .thumb img { aspect-ratio: 3 / 4; object-fit: cover; }
 .near img { aspect-ratio: 1; object-fit: contain; }
+img.logo { object-fit: contain; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; padding: 16px; }
 .tile { position: relative; display: grid; gap: 2px; align-content: start; }
 .hits { display: grid; gap: 12px; padding: 8px 16px 0; }
@@ -157,6 +159,7 @@ const TEXTS = {
     wait: "Loading the folder",
     gone: "This folder is no longer available.",
     broken: "The folder could not be loaded right now.",
+    lack: "The picture of this page could not be loaded. The folder may still show on folders.nl.",
     hours: "Opening hours",
     zoom: "Zoom in to see the shops",
     loading: "Loading the shops of the Netherlands, this takes a few minutes",
@@ -223,6 +226,7 @@ const TEXTS = {
     wait: "De folder wordt geladen",
     gone: "Deze folder is niet meer beschikbaar.",
     broken: "De folder kan nu niet worden geladen.",
+    lack: "Het plaatje van deze pagina kon niet worden geladen. Op folders.nl is de folder misschien wel te zien.",
     hours: "Openingstijden",
     zoom: "Zoom in om de winkels te zien",
     loading: "De winkels van Nederland worden geladen, dit duurt een paar minuten",
@@ -250,6 +254,7 @@ const SITE = "https://folders.nl/";
 const WEB = /^https:\/\/[a-z0-9.-]+(\/[^\s"'<>\\]*)?$/i;
 const SIGNED = /^\/api\/folders\/image\/\w+\/[\w-][\w.-]*\?authSig=[\w.-]+$/;
 const HALF_HOUR = 1800000;
+const PAUSE = 5000;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const SLUG = /^[a-z0-9-]{1,120}$/;
 const LIMIT = /\s*(<|(^|\s)(max|under|onder)(?=\s*\u20ac?\s*\d))\s*\u20ac?\s*[\d.,]*$/i;
@@ -263,6 +268,10 @@ const el = (tag, props, ...children) => {
 };
 const fill = (node, ...children) => node.replaceChildren(...children.filter(Boolean));
 const text = (value) => (typeof value === "string" ? value : "");
+const base = (path) => text(path).split("?")[0];
+const stale = (item) => Date.now() - item?.at >= HALF_HOUR;
+const within = (page, pages) => Math.max(1, Math.min(pages.length, page));
+const box = () => el("img", { alt: "" });
 const line = (className, value) => value && el("div", { className, textContent: value });
 const button = (className, label, onclick) => el("button", { type: "button", className, textContent: label, onclick });
 const link = (label, url) => button("link", label, () => window.open(url, "_blank", "noopener,noreferrer"));
@@ -349,6 +358,8 @@ class FoldersCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._paths = new Map();
+    this._lost = new Map();
+    this._bad = new Set();
     this._consumers = new Map();
     this._off = new Set();
     this._gone = new Set();
@@ -371,7 +382,7 @@ class FoldersCard extends HTMLElement {
     this._stop();
     this._config = { view, zoom, radius, list: shopping };
     this._map = this._drawn = this._look = this._marks = this._data = this._found = this._viewer = undefined;
-    this._card = this._main = this._rest = this._body = this._hunt = this._spot = this._tips = undefined;
+    this._card = this._main = this._rest = this._body = this._hunt = this._spot = this._tips = this._chains = undefined;
     this._shops = {};
     this._raw = [[], {}];
     this.shadowRoot.replaceChildren();
@@ -392,9 +403,11 @@ class FoldersCard extends HTMLElement {
   }
 
   connectedCallback() {
+    for (const answer of [this._found, this._viewer]) if (answer?.at) answer.at = 0;
     this._link();
     this._start();
     this._pend();
+    this._mend(PAUSE);
   }
 
   disconnectedCallback() {
@@ -579,12 +592,11 @@ class FoldersCard extends HTMLElement {
     const titles = list(ok && answer.products).map((item) => clean(item.title)).filter(Boolean);
     this._offer([
       ...stores.map((store) => {
-        const logo = this._keep(store.logo, at);
         const pick = () => {
           this._close();
           this._read(store.folder_id, 1, tips.input);
         };
-        return [pick, logo && el("img", { src: logo, alt: "" }), text(store.name)];
+        return [pick, this._image(() => [store.logo, at]), text(store.name)];
       }),
       ...titles.map((title) => {
         const pick = () => {
@@ -654,7 +666,7 @@ class FoldersCard extends HTMLElement {
     clearTimeout(this._again);
     clearTimeout(this._soon);
     this._again = this._soon = undefined;
-    if (Date.now() - this._found?.at >= HALF_HOUR) this._search(this._found.query);
+    if (stale(this._found)) this._search(this._found.query, true);
     this._busy = true;
     const asked = (this._asked = (this._asked || 0) + 1);
     let answer = null;
@@ -829,17 +841,19 @@ class FoldersCard extends HTMLElement {
     const key = JSON.stringify(items);
     if (row.key !== key) {
       row.key = key;
+      const held = [...row.childNodes].find((chip) => chip === this.shadowRoot.activeElement);
       row.replaceChildren(
-        ...items.map(([value, label, symbol, logo]) =>
+        ...items.map(([value, label, symbol]) =>
           el(
             "button",
             { type: "button", className: "chip", value, onclick: () => void action(value) },
             symbol && el("ha-icon", { icon: symbol }),
-            logo && el("img", { src: logo, alt: "" }),
+            this._image(() => [this._raw[1]?.[value]?.logo, this._raw[2]]),
             label,
           ),
         ),
       );
+      if (held) [...row.childNodes].find((chip) => chip.value === held.value)?.focus({ preventScroll: true });
     }
     for (const chip of row.childNodes) chip.ariaPressed = String(pressed(chip.value));
     row.hidden = !items.length;
@@ -857,11 +871,10 @@ class FoldersCard extends HTMLElement {
   _tile({ id, store, folders: [first, ...rest] }, at) {
     const { language, t } = this._texts();
     const when = (folder) => period(this._hass, language, t, folder.valid_from, folder.valid_until);
-    const cover = this._keep(first.cover, at);
     const show = el(
       "button",
       { type: "button", className: "tile", onclick: () => void this._read(first.id, 1, show) },
-      el("img", cover ? { src: cover, alt: "", loading: "lazy" } : { alt: "" }),
+      this._image(() => [first.cover, at], () => this._brand(store?.name), { loading: "lazy" }),
       first.new === true && line("badge", t.new),
       line("name", text(store?.name)),
       line("", shortName(first.name, store?.name)),
@@ -899,12 +912,11 @@ class FoldersCard extends HTMLElement {
       ...rows.map((row) => {
         const pages = numbers(row.pages);
         const word = query || clean(row.word);
-        const thumb = this._keep(row.thumb, at);
         const read = () => this._read(row.folder_id, pages[0] || 1, hit, word, pages.length ? pages : undefined);
         const hit = el(
           "button",
           { type: "button", className: "row", onclick: read },
-          el("img", thumb ? { src: thumb, alt: "", loading: "lazy" } : { alt: "" }),
+          this._image(() => [row.thumb, at], () => this._brand(row.store), { loading: "lazy" }),
           el(
             "div",
             {},
@@ -921,12 +933,11 @@ class FoldersCard extends HTMLElement {
 
   _item(item, folder, store, at, actions) {
     const { language, t } = this._texts();
-    const image = this._keep(item.image, at);
     const title = text(item.title);
     const cost = money(language, item.sale_price) || money(language, item.price);
     const details = [text(item.store), period(this._hass, language, t, item.valid_from, item.valid_until)];
     const parts = [
-      el("img", image ? { src: image, alt: "", loading: "lazy" } : { alt: "" }),
+      this._image(() => [item.image, at], () => this._brand(store), { loading: "lazy" }),
       line("name", title),
       line("", price(t, language, item)),
       line("small", text(item.description)),
@@ -977,14 +988,16 @@ class FoldersCard extends HTMLElement {
     return message || text(err?.message) || this._texts().t.lost;
   }
 
-  async _search(value) {
+  async _search(value, again) {
     const { t } = this._texts();
     const query = bare(value);
     const asked = (this._sought = (this._sought || 0) + 1);
-    this._close();
-    if (query !== this._found?.query) this._pick = undefined;
-    this._found = { query, note: fits(query) ? t.busy : t.short };
-    this._drawFound();
+    if (!again) {
+      this._close();
+      if (query !== this._found?.query) this._pick = undefined;
+      this._found = { query, note: fits(query) ? t.busy : t.short };
+      this._drawFound();
+    }
     if (!fits(query)) return;
     let answer = null;
     try {
@@ -992,8 +1005,8 @@ class FoldersCard extends HTMLElement {
     } catch {
       answer = null;
     }
-    if (asked !== this._sought) return;
     const ok = answer?.status === "ok";
+    if (asked !== this._sought || (again && !ok)) return;
     const { results, folders, stores } = ok ? answer : {};
     const more = ok && answer.more === true;
     this._found = { query, note: ok ? "" : t.cannot, results, folders, stores, more, at: Date.now() };
@@ -1022,9 +1035,8 @@ class FoldersCard extends HTMLElement {
     });
     const near = results.some((item) => Number.isFinite(item.distance));
     const chain = (store) => {
-      const logo = this._keep(store.logo, found.at);
       const props = { type: "button", className: "chip", onclick: () => void this._read(store.folder_id, 1, chip) };
-      const chip = el("button", props, logo && el("img", { src: logo, alt: "" }), text(store.name));
+      const chip = el("button", props, this._image(() => [store.logo, found.at]), text(store.name));
       return chip;
     };
     this._results.hidden = !found;
@@ -1088,7 +1100,7 @@ class FoldersCard extends HTMLElement {
       body,
     );
     const start = Number.isInteger(page) && page > 0 ? page : 1;
-    this._viewer = { id, page: start, opener, root, info, body, zoom: false, query: "", hits: [] };
+    this._viewer = { id, page: start, opener, root, info, body, zoom: false, query: "", hits: [], offers: [] };
     if (this._main) this._main.hidden = true;
     host.append(root);
     back.focus();
@@ -1096,20 +1108,20 @@ class FoldersCard extends HTMLElement {
     if (fits(clean(query))) this._find(this._viewer, query, pages);
   }
 
-  async _load(viewer) {
+  async _load(viewer, again) {
     let answer = null;
     try {
       answer = await this._hass.callWS({ type: "folders/pages", folder_id: viewer.id });
     } catch {
       answer = null;
     }
-    if (viewer !== this._viewer) return;
     const { language, t } = this._texts();
     const at = Date.now();
     const folder = answer?.folder && typeof answer.folder === "object" ? answer.folder : null;
-    const ok = answer?.status === "ok" && folder && Array.isArray(answer.pages);
-    const pages = ok ? answer.pages.map((path) => this._keep(path, at) || "") : [];
-    if (folder) {
+    const pages = answer?.status === "ok" && folder && Array.isArray(answer.pages) ? answer.pages : [];
+    const gone = answer?.status === "unknown";
+    if (viewer !== this._viewer || (again && !pages.length && !gone)) return;
+    if (folder && !again) {
       const home = text(folder.website);
       const site = text(folder.url).startsWith(SITE) && link(t.site, folder.url);
       const web = home.length <= 200 && WEB.test(home) && link(t.website, home);
@@ -1122,27 +1134,28 @@ class FoldersCard extends HTMLElement {
       );
     }
     if (!pages.length) {
+      const held = viewer.body.contains(this.shadowRoot.activeElement);
       viewer.image = undefined;
-      fill(viewer.body, line("text", answer?.status === "unknown" ? t.gone : t.broken));
+      fill(viewer.body, line("text", gone ? t.gone : t.broken));
+      if (held) viewer.root.focus({ preventScroll: true });
       return;
     }
-    const thumbs = Array.isArray(answer.thumbs) ? answer.thumbs : [];
-    Object.assign(viewer, {
-      folder,
-      pages,
-      thumbs: pages.map((_, index) => this._keep(thumbs[index], at) || ""),
-      offers: [],
-      at,
-    });
-    if (!viewer.image) this._frame(viewer);
-    this._go(viewer.page, viewer.grid);
-    this._offers(viewer, at);
+    Object.assign(viewer, { folder, pages, thumbs: answer.thumbs, at });
+    if (again) this._mend(this._pause);
+    else {
+      this._frame(viewer);
+      this._go(viewer.page);
+    }
+    this._offers(viewer);
   }
 
-  async _offers(viewer, at) {
+  async _offers(viewer) {
     const answer = await this._hass.callWS({ type: "folders/offers", folder_id: viewer.id }).catch(() => null);
-    if (viewer !== this._viewer || at !== viewer.at || answer?.status !== "ok") return;
-    viewer.offers = list(answer.offers);
+    if (answer?.status !== "ok") {
+      viewer.at = 0;
+      return;
+    }
+    Object.assign(viewer, { offers: list(answer.offers), seen: Date.now() });
     this._here(viewer);
   }
 
@@ -1182,19 +1195,17 @@ class FoldersCard extends HTMLElement {
       sheet: el("div", { className: "sheet" }),
       here: el("div"),
     });
-    viewer.area = el(
-      "div",
-      {
-        onpointerdown: (ev) => {
-          viewer.start = [ev.clientX, ev.clientY];
-        },
-        onpointerup: swipe,
-        onpointercancel: () => {
-          viewer.start = null;
-        },
+    viewer.area = el("div", {
+      onpointerdown: (ev) => {
+        viewer.start = [ev.clientX, ev.clientY];
       },
-      viewer.image,
-    );
+      onpointerup: swipe,
+      onpointercancel: () => {
+        viewer.start = null;
+      },
+    });
+    const source = () => [viewer.pages[viewer.now - 1], viewer.at];
+    viewer.turn = this._picture(viewer.area, viewer.image, source, () => line("text", t.lack));
     fill(
       viewer.body,
       el("div", { className: "controls" }, viewer.prev, viewer.count, viewer.next, viewer.zoomer, viewer.all),
@@ -1237,28 +1248,27 @@ class FoldersCard extends HTMLElement {
     viewer.found.hidden = !viewer.note && !hits.length;
   }
 
-  _go(page, grid = false) {
+  async _go(page, grid = false) {
     const viewer = this._viewer;
-    viewer.page = Math.max(1, Math.min(viewer.pages.length, page));
-    viewer.grid = grid;
-    if (Date.now() - viewer.at >= HALF_HOUR) {
-      this._load(viewer);
-      return;
-    }
+    Object.assign(viewer, { page: within(page, viewer.pages), grid });
+    if (stale(viewer)) await this._load(viewer, true);
+    if (!viewer.image) return;
     const { t } = this._texts();
-    const { pages, page: now } = viewer;
-    viewer.image.src = pages[now - 1];
+    const { pages } = viewer;
+    const now = (viewer.now = viewer.page = within(viewer.page, pages));
+    viewer.turn();
     viewer.image.alt = `${t.page} ${now}`;
-    if (pages[now] && !grid) viewer.preload.src = pages[now];
+    const ahead = !viewer.grid && this._keep(pages[now], viewer.at);
+    if (ahead) viewer.preload.src = ahead;
     viewer.count.textContent = `${t.page} ${now} ${t.of} ${pages.length}`;
     viewer.prev.disabled = now === 1;
     viewer.next.disabled = now === pages.length;
     viewer.zoomer.textContent = viewer.zoom ? t.zoomOut : t.zoomIn;
-    viewer.all.ariaPressed = String(grid);
+    viewer.all.ariaPressed = String(viewer.grid);
     viewer.area.className = viewer.zoom ? "page zoomed" : "page";
-    viewer.area.hidden = grid;
-    viewer.sheet.hidden = !grid;
-    const thumb = (src, index) =>
+    viewer.area.hidden = viewer.grid;
+    viewer.sheet.hidden = !viewer.grid;
+    const thumb = (_, index) =>
       el(
         "button",
         {
@@ -1270,19 +1280,23 @@ class FoldersCard extends HTMLElement {
             viewer.root.focus();
           },
         },
-        el("img", src ? { src, alt: "", loading: "lazy" } : { alt: "" }),
+        this._image(() => [viewer.thumbs?.[index], viewer.at], box, { loading: "lazy" }),
         line("small", String(index + 1)),
       );
-    fill(viewer.sheet, ...(grid ? viewer.thumbs.map(thumb) : []));
+    const held = viewer.sheet.contains(this.shadowRoot.activeElement);
+    fill(viewer.sheet, ...(viewer.grid ? pages.map(thumb) : []));
     this._here(viewer);
-    if (this.shadowRoot.activeElement?.disabled) viewer.root.focus();
+    if (held || this.shadowRoot.activeElement?.disabled) viewer.root.focus();
   }
 
   _here(viewer) {
     const { t } = this._texts();
-    const offers = viewer.grid ? [] : viewer.offers.filter((offer) => offer.page === viewer.page);
-    const items = offers.map((offer) => this._item(offer, null, viewer.folder.store, viewer.at));
+    const offers = viewer.area.hidden ? [] : viewer.offers.filter((offer) => offer.page === viewer.now);
+    const items = offers.map((offer) => this._item(offer, null, viewer.folder.store, viewer.seen));
+    const buttons = () => [...viewer.here.querySelectorAll("button")];
+    const held = buttons().indexOf(this.shadowRoot.activeElement);
     fill(viewer.here, ...(items.length ? [line("heading", t.here), el("div", { className: "items" }, ...items)] : []));
+    if (held >= 0) (buttons()[held] || viewer.root).focus({ preventScroll: true });
   }
 
   _key(ev) {
@@ -1340,6 +1354,7 @@ class FoldersCard extends HTMLElement {
     clearTimeout(this._near);
     clearTimeout(this._later);
     this._timer = this._again = this._soon = this._near = this._later = this._seen = this._token = this._at = undefined;
+    this._pace(PAUSE);
     this._busy = this._placing = false;
     this._asked = (this._asked || 0) + 1;
     this._placed = (this._placed || 0) + 1;
@@ -1441,6 +1456,11 @@ class FoldersCard extends HTMLElement {
     this._hub = hub(states);
   }
 
+  _logos() {
+    const shown = (chip) => [chip.value, chip.querySelector("img")?.getAttribute("src")];
+    return [...this._storeRow.childNodes].map(shown);
+  }
+
   _sync() {
     const hass = this._hass;
     if (!this._map || !hass) return;
@@ -1451,7 +1471,10 @@ class FoldersCard extends HTMLElement {
       this._at = this._left = this._base();
       this._lead = "you";
     }
-    for (const [id, { shop, store, logo }] of Object.entries(this._shops)) {
+    const logos = this._logos();
+    this._pins = String(logos);
+    const pictures = new Map(logos);
+    for (const [id, { shop, store }] of Object.entries(this._shops)) {
       states[id] = {
         entity_id: id,
         state: "",
@@ -1459,7 +1482,7 @@ class FoldersCard extends HTMLElement {
           latitude: shop.lat,
           longitude: shop.lon,
           friendly_name: text(store.name),
-          entity_picture: logo,
+          entity_picture: pictures.get(shop.store),
           source: "folders",
         },
       };
@@ -1551,6 +1574,7 @@ class FoldersCard extends HTMLElement {
 
   _tick() {
     if (!this._map || !this._hass || document.hidden) return;
+    if (String(this._logos()) !== this._pins) this._sync();
     const view = this._where();
     if (!view) return;
     const now = Date.now();
@@ -1664,15 +1688,80 @@ class FoldersCard extends HTMLElement {
 
   _keep(value, at) {
     if (!SIGNED.test(text(value))) return undefined;
-    const base = value.split("?")[0];
-    const now = Date.now();
-    const kept = this._paths.get(base);
-    if (kept && (kept.at >= at || now - kept.at < HALF_HOUR)) return kept.path;
-    for (const [key, item] of this._paths.size > 500 ? this._paths : []) {
-      if (now - item.at >= HALF_HOUR) this._paths.delete(key);
-    }
-    this._paths.set(base, { path: value, at });
+    const kept = this._paths.get(base(value));
+    if (kept && (kept.at >= at || !stale(kept))) return kept.path;
+    for (const [key, item] of this._paths.size > 500 ? this._paths : []) if (stale(item)) this._paths.delete(key);
+    this._paths.set(base(value), { path: value, at });
     return value;
+  }
+
+  _image(source, spare, props) {
+    if (!this._keep(...source())) return spare?.();
+    const frame = el("div", { className: "photo" });
+    this._picture(frame, el("img", { alt: "", ...props }), source, spare)();
+    return frame;
+  }
+
+  _picture(frame, image, source, spare) {
+    let src;
+    let lost;
+    const show = (gone) => {
+      if (gone === lost) return;
+      if (gone) image.loading = "eager";
+      fill(frame, gone ? spare?.() : image);
+      lost = gone;
+    };
+    const ask = () => {
+      this._lost.delete(frame);
+      src = image.src = this._keep(...source()) || "";
+    };
+    image.onload = () => {
+      this._bad.delete(base(src));
+      show(false);
+    };
+    image.onerror = () => {
+      if (src && src !== source()[0]) {
+        this._paths.delete(base(src));
+        ask();
+        return;
+      }
+      if (!lost) this._pace(PAUSE);
+      this._bad.add(base(src));
+      this._lost.set(frame, ask);
+      show(true);
+      const mend = () => this._mend(Math.min(3 * this._pause, HALF_HOUR));
+      if (this.isConnected) this._mender ??= setTimeout(mend, this._pause);
+    };
+    return () => {
+      show(this._bad.has(base(source()[0])));
+      ask();
+    };
+  }
+
+  _pace(pause) {
+    clearTimeout(this._mender);
+    this._mender = undefined;
+    this._pause = pause;
+  }
+
+  _mend(pause) {
+    const viewer = this._viewer;
+    const missing = [...this._lost.keys()].some((frame) => viewer?.root.contains(frame));
+    if (missing && stale(viewer)) this._load(viewer, true);
+    this._pace(pause);
+    for (const [frame, ask] of this._lost) {
+      if (this.shadowRoot.contains(frame)) ask();
+      else this._lost.delete(frame);
+    }
+  }
+
+  _brand(name) {
+    const source = () => {
+      const [, shown, seen] = this._raw;
+      const { stores, at } = this._data || { stores: Object.values({ ...shown, ...this._hunt?.stores }), at: seen };
+      return [list(stores).find((store) => store.name === name)?.logo, at];
+    };
+    return this._image(source, box, { className: "logo" });
   }
 
   _show(shops, stores, at) {
@@ -1687,17 +1776,15 @@ class FoldersCard extends HTMLElement {
       const slugs = kinds(store.categories);
       for (const slug of slugs) seen.add(slug);
       if (slugs.every((slug) => this._off.has(slug)) || (this._mine && store.followed !== true)) continue;
-      const logo = this._keep(store.logo, at);
+      const logo = !this._bad.has(base(store.logo)) && this._keep(store.logo, at);
       chains.set(shop.store, [shop.store, text(store.name), undefined, logo]);
-      if (!this._gone.has(shop.store)) entries[`geo_location.folders_${shop.id}`] = { shop, store, logo };
+      if (!this._gone.has(shop.store)) entries[`geo_location.folders_${shop.id}`] = { shop, store };
     }
     const { language } = this._texts();
     this._slugs = seen;
     this._chains = [...chains.values()].sort((a, b) => a[1].localeCompare(b[1], language));
     this._bar();
-    const key = JSON.stringify(
-      Object.entries(entries).map(([id, { shop, store, logo }]) => [id, shop.lat, shop.lon, text(store.name), logo]),
-    );
+    const key = JSON.stringify([this._chains, Object.values(entries).map((entry) => entry.shop)]);
     this._shops = entries;
     if (key !== this._drawn) {
       this._drawn = key;
@@ -1710,7 +1797,6 @@ class FoldersCard extends HTMLElement {
     const hunt = this._hunt;
     const found = hunt ? list(hunt.results).filter((item) => item.store_id === shop.store) : [];
     const folder = store.folder && typeof store.folder === "object" ? store.folder : null;
-    const cover = folder && this._keep(folder.cover, at);
     const target = uuid(folder?.id);
     const read = target && button("", t.open, () => this._read(target, 1, read));
     const hours = text(shop.hours);
@@ -1733,7 +1819,7 @@ class FoldersCard extends HTMLElement {
       el(
         "div",
         { className: "shop" },
-        cover ? el("img", { src: cover, alt: "" }) : el("div"),
+        this._image(() => [folder?.cover, at], () => this._brand(store.name)),
         el(
           "div",
           {},
@@ -1765,9 +1851,9 @@ class FoldersCard extends HTMLElement {
     const query = bare(value);
     const asked = (this._hunted = (this._hunted || 0) + 1);
     clearTimeout(this._near);
-    this._close();
     if (again) this._hunt.due = Infinity;
     else {
+      this._close();
       this._spot = undefined;
       this._hunt = { query, note: fits(query) ? t.busy : t.short, results: [], ids: [] };
       this._drawHunt();
@@ -1785,8 +1871,10 @@ class FoldersCard extends HTMLElement {
         const results = ok ? list(answer.results) : [];
         const ids = [...new Set(results.map((item) => uuid(item.store_id)).filter(Boolean))].slice(0, 60);
         const at = Date.now();
-        const note = ok ? t.nothing : t.cannot;
-        this._hunt = { note, ...(ids.length && this._hunt), query, results, ids, at, due: at + HALF_HOUR };
+        const note = !ok ? t.cannot : ids.length ? t.busy : t.nothing;
+        const shops = list(this._hunt.shops).filter((shop) => ids.includes(shop.store));
+        const held = shops.length && this._hunt;
+        this._hunt = { note, ...held, shops, query, results, ids, at, due: at + HALF_HOUR };
         this._drawHunt();
         if (ids.length) this._nearest(asked);
       } else this._hunt.due = Date.now() + 15000;
@@ -1826,12 +1914,11 @@ class FoldersCard extends HTMLElement {
       const store = Object.hasOwn(stores, shop.store) && stores[shop.store];
       if (!store || typeof store !== "object" || !Number.isFinite(shop.lat) || !Number.isFinite(shop.lon)) return null;
       const [first, ...more] = hunt.results.filter((item) => item.store_id === shop.store);
-      const logo = this._keep(store.logo, hunt.near);
       const hours = text(shop.hours);
       return el(
         "button",
         { type: "button", className: "row near", onclick: () => void this._open(shop, store, hunt.near) },
-        el("img", logo ? { src: logo, alt: "" } : { alt: "" }),
+        this._image(() => [store.logo, hunt.near], box),
         el(
           "div",
           {},
