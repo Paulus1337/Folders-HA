@@ -1,6 +1,6 @@
 # Security policy
 
-Folders-HA has no accounts and handles no personal data beyond the stores you follow, your watch list, your searches, and your home location, the centre of the map and the location of your person for the Near you filter of the card, which it only uses inside Home Assistant to compute distances and never sends anywhere; the new offer notifications of the blueprint name the distance from your home to a shop (see Privacy and security in the README). Security and privacy problems are still taken seriously.
+Folders-HA has no accounts. The only personal data it handles are the stores you follow, your watch list, your searches and locations. Watch words and searches go to folders.nl as search terms. The locations (your home, your person and the part of the map in view) are only used inside Home Assistant, to find shops: Folders never sends them anywhere. The map of Home Assistant loads the tiles of the area it shows from its own provider, and the new offer notifications of the blueprint name the distance from your home to a shop (see Privacy and security in the README). Security and privacy problems are still taken seriously.
 
 ## Reporting a vulnerability
 

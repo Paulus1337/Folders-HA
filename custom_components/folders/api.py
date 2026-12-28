@@ -93,7 +93,7 @@ _PERCENT = re.compile(r"-? ?([1-9]\d?) ?% ?(?:korting)?", re.IGNORECASE)
 _SEPARATORS = re.compile(r"[ :|/,;\u2013\u2014-]+")
 _GAPS = re.compile(r"[\W_]+")
 _WEEKS = re.compile(r"\b(?:week|wk) ?\d{1,2}(?: \d{1,2})*\b")
-_FILLERS = re.compile(r"\b(?:20\d\d|v\d|nl|(?:week)?(?:aanbiedingen|folder))\b")
+_FILLERS = re.compile(r"\b(?:20\d\d|v\d|nl|bonus|affiliate|(?:week)?(?:aanbiedingen|folder))\b")
 _KINDS = {"node": "n", "way": "w", "relation": "r"}
 
 

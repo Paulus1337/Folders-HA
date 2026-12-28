@@ -1,6 +1,6 @@
 const STYLE = `
 :host { display: block; height: 100%; }
-ha-card { height: 100%; box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; }
+ha-card { isolation: isolate; height: 100%; box-sizing: border-box; overflow: auto; overflow-wrap: anywhere; }
 ha-card.maps { display: flex; flex-direction: column; overflow: hidden; }
 :host([ispanel]) { display: grid; min-height: 50vh; }
 :host([ispanel]) ha-card.maps { contain: size; }
@@ -76,6 +76,12 @@ ha-map { position: absolute; inset: 0; height: auto; z-index: 0; }
   position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1000; padding: 4px 12px;
   border-radius: 16px; background: var(--card-background-color); pointer-events: none;
 }
+.target {
+  position: absolute; top: 8px; right: 8px; z-index: 1000; padding: 8px; border-radius: 50%;
+  background: var(--card-background-color); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.target ha-icon { display: block; }
+.target[aria-pressed="true"] { color: var(--primary-color); }
 .bar { flex: none; box-sizing: border-box; height: 48px; padding: 0 16px; }
 .bar .chips { flex: 1; padding: 0; }
 .set { display: flex; flex: none; gap: 8px; }
@@ -271,6 +277,10 @@ const apart = (a, b) => {
   const lon = Math.sin(((b.lon - a.lon) * rad) / 2) ** 2;
   return 12742 * Math.asin(Math.sqrt(lat + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * lon));
 };
+const off = (view, place, slack = 20) => {
+  const around = 40075 * Math.cos((view.lat * Math.PI) / 180);
+  return (apart(view, place) / around) * 256 * 2 ** view.zoom > slack;
+};
 const shorten = (value) => {
   const cut = value.slice(0, 41).replace(/\s*\S*$/, "");
   return value.length <= 40 ? value : fits(cut) ? cut : value.slice(0, 40);
@@ -406,10 +416,13 @@ class FoldersCard extends HTMLElement {
     if (this._config?.view === "folders") {
       this._watch(hass);
       this._track();
-    } else if (this._map && (!old || ["themes", "language", "locale"].some((key) => old[key] !== hass[key]))) {
-      this._sync();
-      this._bar();
-      this._drawHunt();
+    } else if (this._map) {
+      const look = !old || ["themes", "language", "locale"].some((key) => old[key] !== hass[key]);
+      if (look || this._you !== this._self()) this._sync();
+      if (look) {
+        this._bar();
+        this._drawHunt();
+      }
     }
     this._start();
     this._pend();
@@ -666,6 +679,15 @@ class FoldersCard extends HTMLElement {
     return Number.isFinite(lat) && Number.isFinite(lon) ? { lat, lon } : null;
   }
 
+  _self() {
+    return this._locate() ? this._hass.states[this._person] : undefined;
+  }
+
+  _base() {
+    const { latitude: lat, longitude: lon } = this._hass.config;
+    return this._locate() || { lat, lon };
+  }
+
   _track() {
     const { t } = this._texts();
     const place = this._locate();
@@ -702,11 +724,11 @@ class FoldersCard extends HTMLElement {
     if (status === "ok" || status === "loading") {
       const near = new Map(Object.entries(stores).filter(([id]) => uuid(id)));
       Object.assign(area, { stores: near, at: place, loading: status === "loading" });
-      this._later = setTimeout(() => this._around(), area.loading ? 15000 : HALF_HOUR);
-    } else {
+    } else if (answer || !area.stores) {
       this._area = undefined;
       this._note(this._texts().t.unavailable);
     }
+    if (this._area) this._later = setTimeout(() => this._around(), !answer || area.loading ? 15000 : HALF_HOUR);
     this._draw();
   }
 
@@ -1305,7 +1327,10 @@ class FoldersCard extends HTMLElement {
     if (view !== "map" || this._timer) return;
     this._timer = setInterval(() => this._tick(), 1000);
     if (!this._map && !this._token) this._build();
-    else if (this._hunt) this._seek(this._hunt.query);
+    else {
+      this._sync();
+      if (this._hunt) this._seek(this._hunt.query, true);
+    }
   }
 
   _stop() {
@@ -1314,7 +1339,7 @@ class FoldersCard extends HTMLElement {
     clearTimeout(this._soon);
     clearTimeout(this._near);
     clearTimeout(this._later);
-    this._timer = this._again = this._soon = this._near = this._later = this._seen = this._token = undefined;
+    this._timer = this._again = this._soon = this._near = this._later = this._seen = this._token = this._at = undefined;
     this._busy = this._placing = false;
     this._asked = (this._asked || 0) + 1;
     this._placed = (this._placed || 0) + 1;
@@ -1374,7 +1399,9 @@ class FoldersCard extends HTMLElement {
         if (this._hunt) this._seek(this._hunt.query);
       },
     });
-    const area = el("div", { className: "map" }, map, this._hint);
+    const target = { type: "button", className: "target", onclick: () => void this._center() };
+    this._target = el("button", target, el("ha-icon"));
+    const area = el("div", { className: "map" }, map, this._hint, this._target);
     area.addEventListener("context-request", (ev) => this._provide(ev));
     area.addEventListener("hass-more-info", (ev) => {
       const id = ev.detail?.entityId;
@@ -1418,6 +1445,12 @@ class FoldersCard extends HTMLElement {
     const hass = this._hass;
     if (!this._map || !hass) return;
     const states = { ...hass.states };
+    const shops = Object.keys(this._shops).map((id) => ({ entity_id: id, focus: false }));
+    this._you = this._self();
+    if (!this._at || !this._where()) {
+      this._at = this._left = this._base();
+      this._lead = "you";
+    }
     for (const [id, { shop, store, logo }] of Object.entries(this._shops)) {
       states[id] = {
         entity_id: id,
@@ -1432,9 +1465,10 @@ class FoldersCard extends HTMLElement {
       };
     }
     this._hold(states);
-    this._map.entities = [...Object.keys(this._shops), "zone.home"];
+    this._map.entities = [...(this._you ? [this._person] : []), ...shops, "zone.home"];
     this._map.hass = { ...hass, states };
     for (const give of this._consumers.values()) give();
+    this._aim();
     const root = this._map.shadowRoot;
     if (root && this._pointer.parentNode !== root) root.append(this._pointer);
   }
@@ -1483,23 +1517,91 @@ class FoldersCard extends HTMLElement {
     return [lat, lon, zoom].every(Number.isFinite) ? { lat, lon, zoom } : null;
   }
 
+  _aim() {
+    const { t } = this._texts();
+    const label = this._you ? t.you : t.home;
+    Object.assign(this._target, { title: label, ariaLabel: label, ariaPressed: String(this._lead === "you") });
+    this._target.childNodes[0].icon = `mdi:${this._you ? "crosshairs-gps" : "home"}`;
+  }
+
+  _turn(lead) {
+    this._lead = lead;
+    this._left = this._base();
+    this._since = undefined;
+    this._checked = Date.now();
+    this._aim();
+  }
+
+  _extent() {
+    return [this._map.clientWidth, this._map.clientHeight];
+  }
+
+  _move(place, fit) {
+    this._at = place;
+    this._span = this._extent();
+    this._seen = undefined;
+    if (fit) this._map.fitMap();
+    else (this._map.panTo ? this._map : this._map.leafletMap)?.panTo([place.lat, place.lon]);
+  }
+
+  _center() {
+    this._turn("you");
+    this._move(this._left, true);
+  }
+
   _tick() {
-    if (!this._map || document.hidden) return;
+    if (!this._map || !this._hass || document.hidden) return;
     const view = this._where();
     if (!view) return;
-    const key = [view.lat, view.lon, view.zoom, this._map.clientWidth, this._map.clientHeight].join();
+    const now = Date.now();
+    const key = [view.lat, view.lon, view.zoom, this._extent()].join();
+    if (now - this._checked > 60000) this._since = now;
+    this._checked = now;
     if (key !== this._seen) {
       this._seen = key;
       this._settled = false;
-    } else if (!this._settled) {
+    } else if (!this._trail(view, now)) {
+      const from = this._lead === "you" && this._hunt?.from;
+      if (from && apart(this._locate() || view, from) > 0.2) this._nearest(this._hunted);
+      if (this._settled) return;
       this._settled = true;
       this._ask(view);
     }
   }
 
+  _goal() {
+    return { you: this._left, shop: this._spot }[this._lead];
+  }
+
+  _trail(view, now) {
+    if (!this._box(view)) return false;
+    const you = this._base();
+    const held = this._goal();
+    const [width, height] = this._extent();
+    const edge = Math.min(width, height) / 4;
+    const drift = this._span ? Math.hypot(width - this._span[0], height - this._span[1]) / 2 : 0;
+    const zoomed = this._at.zoom && this._at.zoom !== view.zoom;
+    const touched = zoomed || off(view, this._at, 20 + drift);
+    if (held ? touched && off(view, held, edge) : touched || this._lead === "shop") {
+      this._turn(off(view, you, edge) ? "hand" : "you");
+    }
+    if (touched) this._since = undefined;
+    this._span = undefined;
+    this._at = view;
+    if (this._lead !== "you" && now - this._since < 60000 && apart(you, this._left) > 0.2) {
+      this._center();
+      return true;
+    }
+    const went = this._settled && this._lead === "you" && off({ ...you, zoom: view.zoom }, this._left);
+    if (went) this._left = you;
+    const goal = this._goal();
+    if (!goal || !(went || drift) || !off(view, goal)) return false;
+    this._move(goal);
+    return true;
+  }
+
   _box({ lat, lon, zoom }) {
-    const width = this._map.clientWidth;
-    const height = this._map.clientHeight;
+    const [width, height] = this._extent();
     if (!(width > 0 && height > 0)) return null;
     const size = 256 * 2 ** zoom;
     const sin = Math.sin((Math.max(-85, Math.min(85, lat)) * Math.PI) / 180);
@@ -1519,8 +1621,8 @@ class FoldersCard extends HTMLElement {
     clearTimeout(this._again);
     this._again = undefined;
     this._last = view;
-    if (Date.now() - this._hunt?.at >= HALF_HOUR) {
-      this._seek(this._hunt.query);
+    if (Date.now() >= this._hunt?.due) {
+      this._seek(this._hunt.query, true);
       return;
     }
     const asked = (this._asked = (this._asked || 0) + 1);
@@ -1530,8 +1632,9 @@ class FoldersCard extends HTMLElement {
       this._say(t.zoom);
     }
     const box = view.zoom >= 11 && this._box(view);
+    const rest = () => Math.min(HALF_HOUR - 300000, (this._hunt?.due || Infinity) - Date.now());
     if (!box) {
-      this._again = setTimeout(() => this._ask(this._last), HALF_HOUR);
+      this._again = setTimeout(() => this._ask(this._last), rest());
       return;
     }
     const ids = this._hunt?.ids || [];
@@ -1544,12 +1647,14 @@ class FoldersCard extends HTMLElement {
     if (asked !== this._asked) return;
     const status = answer?.status;
     const ok = status === "ok";
+    const soon = !answer || status === "loading" || status === "not_loaded";
+    this._again = setTimeout(() => this._ask(this._last), soon ? 15000 : rest());
+    const inside = ({ lat, lon }) => lat > box.south && lat < box.north && lon > box.west && lon < box.east;
+    if (!answer && Date.now() - this._raw[2] < HALF_HOUR && list(this._raw[0]).some(inside)) return;
     this._show(ok ? answer.shops : [], ok ? answer.stores : {}, Date.now());
     if (ok) this._say(answer.more ? t.all : "");
     else this._say(status === "zoom" ? t.zoom : status === "loading" ? t.loading : t.unavailable);
     if (ok && !this._names) this._name();
-    const soon = !answer || status === "loading" || status === "not_loaded";
-    this._again = setTimeout(() => this._ask(this._last), soon ? 15000 : HALF_HOUR);
   }
 
   _say(message) {
@@ -1643,7 +1748,10 @@ class FoldersCard extends HTMLElement {
       others.length && el("div", { className: "also" }, ...others),
     );
     this._panel.hidden = false;
-    (this._map.panTo ? this._map : this._map.leafletMap)?.panTo([shop.lat, shop.lon]);
+    this._turn("shop");
+    this._seen = undefined;
+    const show = () => this._spot === shop && this._move(shop);
+    requestAnimationFrame(() => requestAnimationFrame(show));
   }
 
   _shut() {
@@ -1652,15 +1760,18 @@ class FoldersCard extends HTMLElement {
     else this._panel.hidden = true;
   }
 
-  async _seek(value) {
+  async _seek(value, again) {
     const { t } = this._texts();
     const query = bare(value);
     const asked = (this._hunted = (this._hunted || 0) + 1);
     clearTimeout(this._near);
     this._close();
-    this._spot = undefined;
-    this._hunt = { query, note: fits(query) ? t.busy : t.short, results: [], ids: [] };
-    this._drawHunt();
+    if (again) this._hunt.due = Infinity;
+    else {
+      this._spot = undefined;
+      this._hunt = { query, note: fits(query) ? t.busy : t.short, results: [], ids: [] };
+      this._drawHunt();
+    }
     let answer = null;
     if (fits(query)) {
       try {
@@ -1669,12 +1780,16 @@ class FoldersCard extends HTMLElement {
         answer = null;
       }
       if (asked !== this._hunted) return;
-      const ok = answer?.status === "ok";
-      const results = ok ? list(answer.results) : [];
-      const ids = [...new Set(results.map((item) => uuid(item.store_id)).filter(Boolean))].slice(0, 60);
-      this._hunt = { query, note: !ok ? t.cannot : ids.length ? t.busy : t.nothing, results, ids, at: Date.now() };
-      this._drawHunt();
-      if (ids.length) this._nearest(asked);
+      if (answer || !again) {
+        const ok = answer?.status === "ok";
+        const results = ok ? list(answer.results) : [];
+        const ids = [...new Set(results.map((item) => uuid(item.store_id)).filter(Boolean))].slice(0, 60);
+        const at = Date.now();
+        const note = ok ? t.nothing : t.cannot;
+        this._hunt = { note, ...(ids.length && this._hunt), query, results, ids, at, due: at + HALF_HOUR };
+        this._drawHunt();
+        if (ids.length) this._nearest(asked);
+      } else this._hunt.due = Date.now() + 15000;
     }
     if (this._last) this._ask(this._last);
   }
@@ -1682,21 +1797,23 @@ class FoldersCard extends HTMLElement {
   async _nearest(asked) {
     clearTimeout(this._near);
     const hunt = this._hunt;
-    const center = this._where();
+    const center = (this._lead === "you" && this._locate()) || this._where();
     let answer = null;
+    hunt.from = center;
     try {
       const place = center ? { latitude: center.lat, longitude: center.lon } : {};
       answer = await this._hass.callWS({ type: "folders/nearest", stores: hunt.ids, ...place, limit: 10 });
     } catch {
       answer = null;
     }
-    if (asked !== this._hunted) return;
+    if (asked !== this._hunted || hunt.from !== center) return;
     const { t } = this._texts();
     const status = answer?.status;
+    if (!answer || status === "loading") this._near = setTimeout(() => this._nearest(asked), 15000);
+    if (!answer && hunt.shops?.length) return;
     const shops = status === "ok" ? list(answer.shops) : [];
     const note = status === "ok" ? !shops.length && t.far : status === "loading" ? t.loading : t.unavailable;
     Object.assign(hunt, { shops, stores: status === "ok" && answer.stores, note, near: Date.now() });
-    if (status === "loading") this._near = setTimeout(() => this._nearest(asked), 15000);
     this._drawHunt();
   }
 
